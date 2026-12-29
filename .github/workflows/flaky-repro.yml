@@ -9,7 +9,57 @@ permissions:
   packages: read
 
 jobs:
-  busy-with-fix:
+  delay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        timeout_ms: ["100", "1000"]
+        delay_ms: [80]
+    container:
+      image: ghcr.io/ros-controls/zenbedded/zenbedded-dev:latest
+      options: --cap-add=NET_ADMIN
+    steps:
+      - uses: actions/checkout@v4
+      - name: Print the z_open error code and set the socket timeout
+        run: |
+          python3 - <<'PY'
+          p = "tests/zenoh_e2e/src/main.c"
+          s = open(p).read()
+          old = 'if (z_open(&session, z_move(config), NULL) < 0)\n  {\n    printf("Zenoh connection failed\\n");'
+          new = 'int rc = z_open(&session, z_move(config), NULL);\n  if (rc < 0)\n  {\n    printf("Zenoh connection failed rc=%d\\n", rc);'
+          assert old in s
+          open(p, "w").write(s.replace(old, new))
+          PY
+          if [ "${{ matrix.timeout_ms }}" != default ]; then
+            sed -i "s/Z_CONFIG_SOCKET_TIMEOUT=1\b/Z_CONFIG_SOCKET_TIMEOUT=${{ matrix.timeout_ms }}/" tests/zenoh_e2e/CMakeLists.txt
+          fi
+          grep -n SOCKET_TIMEOUT tests/zenoh_e2e/CMakeLists.txt
+      - name: Test with network delay
+        shell: bash
+        run: |
+          source /opt/ros/lyrical/setup.bash
+          ln -sfn "$GITHUB_WORKSPACE/zenbedded_transport" /ros2_ws/src/zenbedded_transport
+          cd /ros2_ws
+          apt-get update
+          apt-get install -y iproute2 strace
+          rosdep update
+          rosdep install --from-paths src --ignore-src -r -y
+          colcon build
+          source install/setup.bash
+          cd "$GITHUB_WORKSPACE"
+          export ZEPHYR_BASE=/zephyr_ws/zephyr
+          if [ "${{ matrix.delay_ms }}" != 0 ]; then tc qdisc add dev lo root netem delay ${{ matrix.delay_ms }}ms; tc qdisc show dev lo; fi
+          pass=0
+          for i in 1 2 3 4 5; do
+            if "$ZEPHYR_BASE/scripts/twister" --testsuite-root tests/zenoh_e2e -s sample.zenbedded.zenoh_e2e.ingress_frequent --platform native_sim/native/64 --outdir /tmp/tw --clobber-output --inline-logs -v > run.log 2>&1; then pass=$((pass+1)); fi
+            grep -m1 -E "connection failed rc" run.log || true
+          done
+          find /tmp/tw -name build.ninja | xargs grep -ho "Z_CONFIG_SOCKET_TIMEOUT=[0-9]*" | sort | uniq -c || true
+          echo "RESULT timeout=${{ matrix.timeout_ms }} delay=${{ matrix.delay_ms }}ms passed $pass of 5"
+
+  load-100ms:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -19,10 +69,10 @@ jobs:
     container: ghcr.io/ros-controls/zenbedded/zenbedded-dev:latest
     steps:
       - uses: actions/checkout@v4
-      - name: Change the 1 ms timeout to 1000 ms
+      - name: Change the 1 ms timeout to 100 ms
         run: |
-          sed -i 's/Z_CONFIG_SOCKET_TIMEOUT=1\b/Z_CONFIG_SOCKET_TIMEOUT=1000/' tests/zenoh_e2e/CMakeLists.txt
-          grep -q "Z_CONFIG_SOCKET_TIMEOUT=1000" tests/zenoh_e2e/CMakeLists.txt
+          sed -i 's/Z_CONFIG_SOCKET_TIMEOUT=1\b/Z_CONFIG_SOCKET_TIMEOUT=100/' tests/zenoh_e2e/CMakeLists.txt
+          grep -q "Z_CONFIG_SOCKET_TIMEOUT=100" tests/zenoh_e2e/CMakeLists.txt
       - name: Run the connection tests repeatedly under CPU load
         shell: bash
         run: |
