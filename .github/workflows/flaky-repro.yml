@@ -9,17 +9,20 @@ permissions:
   packages: read
 
 jobs:
-  repro:
+  delay:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
-    container: ghcr.io/ros-controls/zenbedded/zenbedded-dev:latest
+        timeout_ms: [default, "2000"]
+        delay_ms: [0, 80]
+    container:
+      image: ghcr.io/ros-controls/zenbedded/zenbedded-dev:latest
+      options: --cap-add=NET_ADMIN
     steps:
       - uses: actions/checkout@v4
-      - name: Print the z_open error code
+      - name: Print the z_open error code and set the socket timeout
         run: |
           python3 - <<'PY'
           p = "tests/zenoh_e2e/src/main.c"
@@ -29,37 +32,28 @@ jobs:
           assert old in s
           open(p, "w").write(s.replace(old, new))
           PY
-      - name: Run the connection tests repeatedly
+          if [ "${{ matrix.timeout_ms }}" != default ]; then
+            echo "zephyr_compile_definitions(Z_CONFIG_SOCKET_TIMEOUT=${{ matrix.timeout_ms }})" >> tests/zenoh_e2e/CMakeLists.txt
+          fi
+      - name: Test with network delay
         shell: bash
         run: |
           source /opt/ros/lyrical/setup.bash
           ln -sfn "$GITHUB_WORKSPACE/zenbedded_transport" /ros2_ws/src/zenbedded_transport
           cd /ros2_ws
           apt-get update
+          apt-get install -y iproute2
           rosdep update
           rosdep install --from-paths src --ignore-src -r -y
           colcon build
           source install/setup.bash
           cd "$GITHUB_WORKSPACE"
           export ZEPHYR_BASE=/zephyr_ws/zephyr
-          for j in $(seq 1 $(( $(nproc) * 2 ))); do sh -c 'while :; do :; done' & done
-          mkdir -p failures
-          for i in $(seq 1 20); do
-            if ! "$ZEPHYR_BASE/scripts/twister" --testsuite-root tests/zenoh_e2e --platform native_sim/native/64 --outdir /tmp/tw --clobber-output > run.log 2>&1; then
-              echo "iteration $i FAILED"
-              grep -E "FAILED|connection failed|Did not find" run.log | head -20
-              mkdir -p failures/$i
-              cp run.log failures/$i/
-              (cd /tmp/tw && find . -name handler.log -o -name twister_harness.log | xargs -I{} cp --parents {} "$GITHUB_WORKSPACE/failures/$i/")
-              grep -rh "connection failed" failures/$i | head -5
-            else
-              echo "iteration $i passed"
-            fi
+          if [ "${{ matrix.delay_ms }}" != 0 ]; then tc qdisc add dev lo root netem delay ${{ matrix.delay_ms }}ms; tc qdisc show dev lo; fi
+          pass=0
+          for i in 1 2 3; do
+            if "$ZEPHYR_BASE/scripts/twister" --testsuite-root tests/zenoh_e2e -s sample.zenbedded.zenoh_e2e.ingress_frequent --platform native_sim/native/64 --outdir /tmp/tw --clobber-output --inline-logs -v > run.log 2>&1; then pass=$((pass+1)); fi
+            grep -m2 -E "connection failed rc|Did not find|Z_CONFIG_SOCKET_TIMEOUT|PASSED|FAILED" run.log || tail -20 run.log
+            grep -rhoE "Z_CONFIG_SOCKET_TIMEOUT=[0-9]+" /tmp/tw/*/*/*/zenoh_e2e/*/build.ninja 2>/dev/null | sort | uniq -c
           done
-          echo "failed iterations: $(ls failures | wc -l) of 20" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: failures-${{ matrix.shard }}
-          path: failures
-          if-no-files-found: ignore
+          echo "RESULT timeout=${{ matrix.timeout_ms }} delay=${{ matrix.delay_ms }}ms passed $pass of 3"
