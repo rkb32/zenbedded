@@ -1,0 +1,64 @@
+name: Flaky repro
+
+on:
+  push:
+    branches: [flaky-repro]
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    container: ghcr.io/ros-controls/zenbedded/zenbedded-dev:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Print the z_open error code
+        run: |
+          python3 - <<'PY'
+          p = "tests/zenoh_e2e/src/main.c"
+          s = open(p).read()
+          old = 'if (z_open(&session, z_move(config), NULL) < 0)\n  {\n    printf("Zenoh connection failed\\n");'
+          new = 'int rc = z_open(&session, z_move(config), NULL);\n  if (rc < 0)\n  {\n    printf("Zenoh connection failed rc=%d\\n", rc);'
+          assert old in s
+          open(p, "w").write(s.replace(old, new))
+          PY
+      - name: Run the connection tests repeatedly
+        shell: bash
+        run: |
+          source /opt/ros/lyrical/setup.bash
+          ln -sfn "$GITHUB_WORKSPACE/zenbedded_transport" /ros2_ws/src/zenbedded_transport
+          cd /ros2_ws
+          apt-get update
+          rosdep update
+          rosdep install --from-paths src --ignore-src -r -y
+          colcon build
+          source install/setup.bash
+          cd "$GITHUB_WORKSPACE"
+          export ZEPHYR_BASE=/zephyr_ws/zephyr
+          mkdir -p failures
+          for i in $(seq 1 25); do
+            if ! "$ZEPHYR_BASE/scripts/twister" --testsuite-root tests/zenoh_e2e --platform native_sim/native/64 --outdir /tmp/tw --clobber-output > run.log 2>&1; then
+              echo "iteration $i FAILED"
+              grep -E "FAILED|connection failed|Did not find" run.log | head -20
+              mkdir -p failures/$i
+              cp run.log failures/$i/
+              (cd /tmp/tw && find . -name handler.log -o -name twister_harness.log | xargs -I{} cp --parents {} "$GITHUB_WORKSPACE/failures/$i/")
+              grep -rh "connection failed" failures/$i | head -5
+            else
+              echo "iteration $i passed"
+            fi
+          done
+          echo "failed iterations: $(ls failures | wc -l) of 25" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: failures-${{ matrix.shard }}
+          path: failures
+          if-no-files-found: ignore
