@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         timeout_ms: [default, "2000"]
-        delay_ms: [0, 80]
+        delay_ms: [80]
     container:
       image: ghcr.io/ros-controls/zenbedded/zenbedded-dev:latest
       options: --cap-add=NET_ADMIN
@@ -43,7 +43,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/zenbedded_transport" /ros2_ws/src/zenbedded_transport
           cd /ros2_ws
           apt-get update
-          apt-get install -y iproute2
+          apt-get install -y iproute2 strace
           rosdep update
           rosdep install --from-paths src --ignore-src -r -y
           colcon build
@@ -51,10 +51,11 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           export ZEPHYR_BASE=/zephyr_ws/zephyr
           if [ "${{ matrix.delay_ms }}" != 0 ]; then tc qdisc add dev lo root netem delay ${{ matrix.delay_ms }}ms; tc qdisc show dev lo; fi
-          pass=0
-          for i in 1 2 3; do
-            if "$ZEPHYR_BASE/scripts/twister" --testsuite-root tests/zenoh_e2e -s sample.zenbedded.zenoh_e2e.ingress_frequent --platform native_sim/native/64 --outdir /tmp/tw --clobber-output --inline-logs -v > run.log 2>&1; then pass=$((pass+1)); fi
-            grep -m2 -E "connection failed rc|Did not find|Z_CONFIG_SOCKET_TIMEOUT|PASSED|FAILED" run.log || tail -20 run.log
-            grep -rhoE "Z_CONFIG_SOCKET_TIMEOUT=[0-9]+" /tmp/tw/*/*/*/zenoh_e2e/*/build.ninja 2>/dev/null | sort | uniq -c || true
-          done
-          echo "RESULT timeout=${{ matrix.timeout_ms }} delay=${{ matrix.delay_ms }}ms passed $pass of 3"
+          "$ZEPHYR_BASE/scripts/twister" --testsuite-root tests/zenoh_e2e -s sample.zenbedded.zenoh_e2e.ingress_frequent --platform native_sim/native/64 --outdir /tmp/tw --clobber-output > run.log 2>&1 || true
+          exe=$(find /tmp/tw -name zephyr.exe | head -1); echo "exe=$exe"
+          find /tmp/tw -name build.ninja | xargs grep -h -A8 "link/unicast/tcp.c" | grep -oE "Z_CONFIG_SOCKET_TIMEOUT=[0-9]+" | sort | uniq -c || true
+          ros2 run rmw_zenoh_cpp rmw_zenohd > router.log 2>&1 &
+          sleep 5
+          timeout 8 strace -f -tt -s 16 -e trace=socket,connect,setsockopt,sendto,sendmsg,recvfrom,recvmsg,read,poll,ppoll,fcntl,close,shutdown -o trace.txt "$exe" > board.log 2>&1 || true
+          echo "== board"; cat board.log
+          echo "== trace"; grep -n -A30 "htons(7447)" trace.txt | head -70
