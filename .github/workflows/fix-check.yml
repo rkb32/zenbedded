@@ -1,0 +1,75 @@
+name: Fix check
+on:
+  push:
+    branches:
+    - test/socket-timeout
+permissions:
+  contents: read
+  packages: read
+jobs:
+  twister:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+        - tests
+        - demos
+    name: twister (${{ matrix.suite }})
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/ros-controls/zenbedded/zenbedded-dev:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESS: 'true'
+      CCACHE_COMPRESSLEVEL: '6'
+      CCACHE_IGNOREOPTIONS: -specs=* --specs=*
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ github.sha }}
+    - name: Build Colcon Packages
+      shell: bash
+      run: 'source /opt/ros/lyrical/setup.bash
+
+        ln -sfn "$GITHUB_WORKSPACE/zenbedded_transport" /ros2_ws/src/zenbedded_transport
+
+        cd /ros2_ws
+
+        rosdep update
+
+        rosdep install --from-paths src --ignore-src -r -y
+
+        colcon build
+
+        '
+    - name: Run twister (${{ matrix.suite }})
+      shell: bash
+      run: "source /ros2_ws/install/setup.bash\nexport ZEPHYR_BASE=/zephyr_ws/zephyr\n\"$ZEPHYR_BASE/scripts/twister\" \\\n  --testsuite-root ${{ matrix.suite }} \\\n  --platform native_sim/native/64 \\\
+        \n  --platform esp32s3_devkitc/esp32s3/procpu \\\n  --inline-logs \\\n  -v \\\n  --outdir twister-out\n"
+    - name: Show twister run output
+      if: always()
+      shell: bash
+      run: "echo \"::group::Test summary (twister.log)\"\ncat twister-out/twister.log || true\necho \"::endgroup::\"\nfind twister-out -name handler.log | while read -r log; do\n  echo \"::group::Device\
+        \ output \u2014 $log\"\n  cat \"$log\"\n  echo \"::endgroup::\"\ndone\n"
+    - name: Upload twister logs and configs
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: twister-out-${{ matrix.suite }}
+        path: 'twister-out/**/*.log
+
+          twister-out/**/.config
+
+          twister-out/twister.json
+
+          '
+        retention-days: 7
+        if-no-files-found: warn
+        include-hidden-files: true
