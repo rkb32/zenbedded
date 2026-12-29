@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         timeout_ms: ["100", "1000"]
-        delay_ms: [80]
+        delay_ms: [120]
     container:
       image: ghcr.io/ros-controls/zenbedded/zenbedded-dev:latest
       options: --cap-add=NET_ADMIN
@@ -58,41 +58,3 @@ jobs:
           done
           find /tmp/tw -name build.ninja | xargs grep -ho "Z_CONFIG_SOCKET_TIMEOUT=[0-9]*" | sort | uniq -c || true
           echo "RESULT timeout=${{ matrix.timeout_ms }} delay=${{ matrix.delay_ms }}ms passed $pass of 5"
-
-  load-100ms:
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5]
-    container: ghcr.io/ros-controls/zenbedded/zenbedded-dev:latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Change the 1 ms timeout to 100 ms
-        run: |
-          sed -i 's/Z_CONFIG_SOCKET_TIMEOUT=1\b/Z_CONFIG_SOCKET_TIMEOUT=100/' tests/zenoh_e2e/CMakeLists.txt
-          grep -q "Z_CONFIG_SOCKET_TIMEOUT=100" tests/zenoh_e2e/CMakeLists.txt
-      - name: Run the connection tests repeatedly under CPU load
-        shell: bash
-        run: |
-          source /opt/ros/lyrical/setup.bash
-          ln -sfn "$GITHUB_WORKSPACE/zenbedded_transport" /ros2_ws/src/zenbedded_transport
-          cd /ros2_ws
-          apt-get update
-          rosdep update
-          rosdep install --from-paths src --ignore-src -r -y
-          colcon build
-          source install/setup.bash
-          cd "$GITHUB_WORKSPACE"
-          export ZEPHYR_BASE=/zephyr_ws/zephyr
-          for j in $(seq 1 $(( $(nproc) * 2 ))); do sh -c 'while :; do :; done' & done
-          failed=0
-          for i in $(seq 1 20); do
-            if "$ZEPHYR_BASE/scripts/twister" --testsuite-root tests/zenoh_e2e --platform native_sim/native/64 --inline-logs -v --outdir /tmp/tw --clobber-output > run.log 2>&1; then
-              echo "iteration $i passed"
-            else
-              failed=$((failed+1)); echo "iteration $i FAILED"; grep -m5 -E "connection failed|FAILED|Did not find" run.log || true
-            fi
-          done
-          echo "failed iterations: $failed of 20"
