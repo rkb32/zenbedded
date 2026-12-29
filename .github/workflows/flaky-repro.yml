@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        timeout_ms: [default, "2000"]
+        timeout_ms: [default, "1000"]
         delay_ms: [80]
     container:
       image: ghcr.io/ros-controls/zenbedded/zenbedded-dev:latest
@@ -33,9 +33,9 @@ jobs:
           open(p, "w").write(s.replace(old, new))
           PY
           if [ "${{ matrix.timeout_ms }}" != default ]; then
-            sed -i "s/^zephyr_library_compile_definitions(Z_CONFIG_SOCKET_TIMEOUT=1)/zephyr_compile_definitions(Z_CONFIG_SOCKET_TIMEOUT=${{ matrix.timeout_ms }})/" zenbedded_transport/CMakeLists.txt
-            grep -n SOCKET_TIMEOUT zenbedded_transport/CMakeLists.txt
+            sed -i "s/Z_CONFIG_SOCKET_TIMEOUT=1\b/Z_CONFIG_SOCKET_TIMEOUT=${{ matrix.timeout_ms }}/" tests/zenoh_e2e/CMakeLists.txt
           fi
+          grep -n SOCKET_TIMEOUT tests/zenoh_e2e/CMakeLists.txt
       - name: Test with network delay
         shell: bash
         run: |
@@ -51,11 +51,10 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           export ZEPHYR_BASE=/zephyr_ws/zephyr
           if [ "${{ matrix.delay_ms }}" != 0 ]; then tc qdisc add dev lo root netem delay ${{ matrix.delay_ms }}ms; tc qdisc show dev lo; fi
-          "$ZEPHYR_BASE/scripts/twister" --testsuite-root tests/zenoh_e2e -s sample.zenbedded.zenoh_e2e.ingress_frequent --platform native_sim/native/64 --outdir /tmp/tw --clobber-output > run.log 2>&1 || true
-          exe=$(find /tmp/tw -name zephyr.exe | head -1); echo "exe=$exe"
-          find /tmp/tw -name build.ninja | xargs grep -h -A8 "link/unicast/tcp.c" | grep -oE "Z_CONFIG_SOCKET_TIMEOUT=[0-9]+" | sort | uniq -c || true
-          ros2 run rmw_zenoh_cpp rmw_zenohd > router.log 2>&1 &
-          sleep 5
-          timeout 8 strace -f -tt -s 16 -e trace=socket,connect,setsockopt,sendto,sendmsg,recvfrom,recvmsg,read,poll,ppoll,fcntl,close,shutdown -o trace.txt "$exe" > board.log 2>&1 || true
-          echo "== board"; cat board.log
-          echo "== trace"; grep -n -A30 "htons(7447)" trace.txt | head -70
+          pass=0
+          for i in 1 2 3 4 5; do
+            if "$ZEPHYR_BASE/scripts/twister" --testsuite-root tests/zenoh_e2e -s sample.zenbedded.zenoh_e2e.ingress_frequent --platform native_sim/native/64 --outdir /tmp/tw --clobber-output --inline-logs -v > run.log 2>&1; then pass=$((pass+1)); fi
+            grep -m1 -E "connection failed rc" run.log || true
+          done
+          find /tmp/tw -name build.ninja | xargs grep -ho "Z_CONFIG_SOCKET_TIMEOUT=[0-9]*" | sort | uniq -c || true
+          echo "RESULT timeout=${{ matrix.timeout_ms }} delay=${{ matrix.delay_ms }}ms passed $pass of 5"
