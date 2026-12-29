@@ -1,0 +1,63 @@
+name: Simulation run
+
+on:
+  push:
+    branches: [sim-run]
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  pendulum:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ghcr.io/ros-controls/zenbedded/zenbedded-dev:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the simulated pendulum
+        shell: bash
+        run: |
+          source /opt/ros/lyrical/setup.bash
+          for p in zenbedded_transport zenbedded_hardware_interface demos/inverted_pendulum/inverted_pendulum_ros; do
+            ln -sfn "$GITHUB_WORKSPACE/$p" "/ros2_ws/src/$(basename $p)"
+          done
+          cd /ros2_ws
+          apt-get update
+          rosdep update
+          rosdep install --from-paths src --ignore-src -r -y
+          colcon build --packages-up-to zenbedded_inverted_pendulum
+      - name: Run it and check the controllers
+        shell: bash
+        run: |
+          source /ros2_ws/install/setup.bash
+          ros2 run rmw_zenoh_cpp rmw_zenohd > router.log 2>&1 &
+          sleep 5
+          ros2 launch zenbedded_inverted_pendulum inverted_pendulum.launch.py use_mock_hardware:=true use_rviz:=false > launch.log 2>&1 &
+          sleep 30
+          cat launch.log
+          ros2 control list_controllers | tee controllers.txt
+          timeout 15 ros2 topic echo --once /joint_states
+          grep -E "inverted_pendulum_controller.* active" controllers.txt
+          grep -E "joint_state_broadcaster.* active" controllers.txt
+
+  board-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: ghcr.io/ros-controls/zenbedded/zenbedded-dev:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests on the simulated board
+        shell: bash
+        run: |
+          source /opt/ros/lyrical/setup.bash
+          ln -sfn "$GITHUB_WORKSPACE/zenbedded_transport" /ros2_ws/src/zenbedded_transport
+          cd /ros2_ws
+          apt-get update
+          rosdep update
+          rosdep install --from-paths src --ignore-src -r -y
+          colcon build
+          source install/setup.bash
+          cd "$GITHUB_WORKSPACE"
+          export ZEPHYR_BASE=/zephyr_ws/zephyr
+          "$ZEPHYR_BASE/scripts/twister" --testsuite-root tests --platform native_sim/native/64 --inline-logs -v --outdir twister-out
