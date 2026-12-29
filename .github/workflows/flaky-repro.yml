@@ -33,7 +33,8 @@ jobs:
           open(p, "w").write(s.replace(old, new))
           PY
           if [ "${{ matrix.timeout_ms }}" != default ]; then
-            echo "zephyr_compile_definitions(Z_CONFIG_SOCKET_TIMEOUT=${{ matrix.timeout_ms }})" >> tests/zenoh_e2e/CMakeLists.txt
+            sed -i "s/^zephyr_library_compile_definitions(Z_CONFIG_SOCKET_TIMEOUT=1)/zephyr_compile_definitions(Z_CONFIG_SOCKET_TIMEOUT=${{ matrix.timeout_ms }})/" zenbedded_transport/CMakeLists.txt
+            grep -n SOCKET_TIMEOUT zenbedded_transport/CMakeLists.txt
           fi
       - name: Test with network delay
         shell: bash
@@ -54,6 +55,6 @@ jobs:
           for i in 1 2 3; do
             if "$ZEPHYR_BASE/scripts/twister" --testsuite-root tests/zenoh_e2e -s sample.zenbedded.zenoh_e2e.ingress_frequent --platform native_sim/native/64 --outdir /tmp/tw --clobber-output --inline-logs -v > run.log 2>&1; then pass=$((pass+1)); fi
             grep -m2 -E "connection failed rc|Did not find|Z_CONFIG_SOCKET_TIMEOUT|PASSED|FAILED" run.log || tail -20 run.log
-            grep -rhoE "Z_CONFIG_SOCKET_TIMEOUT=[0-9]+" /tmp/tw/*/*/*/zenoh_e2e/*/build.ninja 2>/dev/null | sort | uniq -c
+            grep -rhoE "Z_CONFIG_SOCKET_TIMEOUT=[0-9]+" /tmp/tw/*/*/*/zenoh_e2e/*/build.ninja 2>/dev/null | sort | uniq -c || true
           done
           echo "RESULT timeout=${{ matrix.timeout_ms }} delay=${{ matrix.delay_ms }}ms passed $pass of 3"
