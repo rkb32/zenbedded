@@ -42,8 +42,9 @@ jobs:
           source install/setup.bash
           cd "$GITHUB_WORKSPACE"
           export ZEPHYR_BASE=/zephyr_ws/zephyr
+          for j in $(seq 1 $(( $(nproc) * 2 ))); do sh -c 'while :; do :; done' & done
           mkdir -p failures
-          for i in $(seq 1 25); do
+          for i in $(seq 1 20); do
             if ! "$ZEPHYR_BASE/scripts/twister" --testsuite-root tests/zenoh_e2e --platform native_sim/native/64 --outdir /tmp/tw --clobber-output > run.log 2>&1; then
               echo "iteration $i FAILED"
               grep -E "FAILED|connection failed|Did not find" run.log | head -20
@@ -55,7 +56,7 @@ jobs:
               echo "iteration $i passed"
             fi
           done
-          echo "failed iterations: $(ls failures | wc -l) of 25" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "failed iterations: $(ls failures | wc -l) of 20" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
